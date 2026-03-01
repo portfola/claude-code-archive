@@ -1,0 +1,37 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+Single-file Python web app (`claude-history-web.py`) for browsing and searching Claude Code conversation history stored in `~/.claude/projects/` as JSONL files.
+
+Scans `~/.claude/projects/` and optionally a second directory (e.g. Windows-side path in WSL), configured via `.env`.
+
+## Running
+
+```bash
+# Auto-opens http://127.0.0.1:8420
+./claude-history-web.py
+```
+
+No external dependencies — uses only Python stdlib.
+
+## Architecture
+
+- `ClaudeHistoryWeb` data class — scans project directories, lists projects/sessions, parses turns, searches
+- `APIHandler(BaseHTTPRequestHandler)` — JSON API + serves embedded SPA
+- Embedded HTML/CSS/JS SPA with dark theme, sidebar, hash-based routing
+- Uses `sessions-index.json` when available for session metadata, falls back to JSONL scanning
+- Turn reconstruction: groups messages into user turns + assistant responses, pairs tool_use/tool_result by ID
+- API endpoints: `/api/projects`, `/api/projects/<dir>/sessions`, `/api/session/<dir>/<id>`, `/api/search`, `/api/oldest`
+- Session export: client-side text file generation via browser download (Export button in conversation view)
+- Session data lives in `~/.claude/projects/<project-dir>/*.jsonl` where project dir names are filesystem paths with `/` replaced by `-`
+- Messages are JSONL with `type` field (`user`, `assistant`, `queue-operation`, etc.), `timestamp`, and nested `content` structures
+
+## Key Behaviors
+
+- Shows all projects from all configured base directories
+- Results sorted newest-first, default search limit of 50
+- Tool use shown as collapsible cards with input/output
+- Thinking blocks collapsed by default
