@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Single-file Python web app (`claude-history-web.py`) for browsing and searching Claude Code conversation history stored in `~/.claude/projects/` as JSONL files.
+Lightweight Python web app for browsing and searching Claude Code conversation history stored in `~/.claude/projects/` as JSONL files. The Python backend (`claude-history-web.py`) is stdlib-only; the frontend lives as plain assets in `static/`.
 
 Scans `~/.claude/projects/` and optionally a second directory (e.g. Windows-side path in WSL), configured via `.env`.
 
@@ -15,13 +15,20 @@ Scans `~/.claude/projects/` and optionally a second directory (e.g. Windows-side
 ./claude-history-web.py
 ```
 
-No external dependencies — uses only Python stdlib.
+No external dependencies — uses only Python stdlib. `static/` must sit next to the script (resolved relative to `__file__`).
+
+## Layout
+
+- `claude-history-web.py` — backend: data layer, JSON API, static-file server
+- `static/index.html` — page shell (links `/app.css` and `/app.js`)
+- `static/app.css` — all styling (dark theme)
+- `static/app.js` — SPA: rendering, hash-based routing, search, export
 
 ## Architecture
 
 - `ClaudeHistoryWeb` data class — scans project directories, lists projects/sessions, parses turns, searches
-- `APIHandler(BaseHTTPRequestHandler)` — JSON API + serves embedded SPA
-- Embedded HTML/CSS/JS SPA with dark theme, sidebar, hash-based routing
+- `APIHandler(BaseHTTPRequestHandler)` — JSON API; serves `static/` files for non-`/api/` paths (`/` → `index.html`) via `_serve_static`, which rejects path traversal outside `STATIC_DIR`
+- SPA frontend with dark theme, sidebar, hash-based routing
 - Uses `sessions-index.json` when available for session metadata, falls back to JSONL scanning
 - Turn reconstruction: groups messages into user turns + assistant responses, pairs tool_use/tool_result by ID
 - API endpoints: `/api/projects`, `/api/projects/<dir>/sessions`, `/api/session/<dir>/<id>`, `/api/search`, `/api/oldest`
