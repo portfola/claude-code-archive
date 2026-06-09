@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Claude History Web Browser — browse and search Claude Code conversation history.
+Claude Code Archival Library — browse and search Claude Code conversation history.
 Self-contained Python web app using only stdlib. No external dependencies.
 Serves on localhost:8420 (configurable via .env) and auto-opens the browser.
 
@@ -530,7 +530,7 @@ class ReusableHTTPServer(HTTPServer):
 
 def main():
     server = ReusableHTTPServer(("127.0.0.1", PORT), APIHandler)
-    print(f"Claude History Browser running at http://127.0.0.1:{PORT}")
+    print(f"Claude Code Archival Library running at http://127.0.0.1:{PORT}")
     print("Press Ctrl+C to stop.\n")
 
     # Auto-open browser after a short delay

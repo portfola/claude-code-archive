@@ -338,8 +338,8 @@ function route() {
     currentView = "home";
     document.getElementById("main-content").innerHTML = `
       <div class="empty-state">
-        <h2>Welcome to Claude History Browser</h2>
-        <p>Select a project from the sidebar to browse conversations.</p>
+        <h2>Claude Code Archival Library</h2>
+        <p>Welcome to your visual, searchable history with Claude Code. Select a project from the sidebar to browse conversations.</p>
         <p style="margin-top:8px">Use <span class="kbd">Ctrl+K</span> to search across all history.</p>
       </div>`;
     updateBreadcrumb([{label: "Projects"}]);

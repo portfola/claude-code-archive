@@ -1,4 +1,4 @@
-# Claude History Browser
+# Claude Code Archival Library
 
 Search and browse your [Claude Code](https://claude.ai/code) conversation history — the JSONL session files stored in `~/.claude/projects/`.
 
@@ -6,7 +6,7 @@ Search and browse your [Claude Code](https://claude.ai/code) conversation histor
 
 ## Why?
 
-Claude Code stores every conversation as JSONL files on your local machine, but provides no built-in way to search or browse past sessions. This tool lets you:
+Claude Code stores every conversation as JSONL files on your local machine, but provides only limited ways to search or browse past sessions. This tool lets you:
 
 - **Browse** projects and sessions in a web UI with rendered markdown, collapsible tool calls, and thinking blocks
 - **Search** across all your conversation history with full-text matching
@@ -17,8 +17,8 @@ Claude Code stores every conversation as JSONL files on your local machine, but 
 ## Quick Start
 
 ```bash
-git clone https://github.com/yourusername/claude-history.git
-cd claude-history
+git clone https://github.com/portfola/claude-code-archive.git
+cd claude-code-archive
 cp .env.example .env   # edit with your paths if needed
 ./claude-history-web.py
 ```
