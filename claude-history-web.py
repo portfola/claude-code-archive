@@ -64,20 +64,29 @@ class ClaudeHistoryWeb:
         for base_name, base_path in self.BASES.items():
             if not base_path.exists():
                 continue
-            for item in sorted(base_path.iterdir()):
+            for item in base_path.iterdir():
                 if item.is_dir() and not item.name.startswith("."):
-                    session_count = len(list(item.glob("*.jsonl")))
+                    jsonls = list(item.glob("*.jsonl"))
+                    session_count = len(jsonls)
                     project_path = self._dir_to_path(item.name)
                     # Read sessions-index if available
                     index_file = item / "sessions-index.json"
                     has_index = index_file.exists()
+                    # Most recent activity = newest JSONL mtime
+                    last_mtime = max((j.stat().st_mtime for j in jsonls), default=0)
                     projects.append({
                         "dir": item.name,
                         "path": project_path,
                         "base": base_name,
                         "sessionCount": session_count,
                         "hasIndex": has_index,
+                        "modified": datetime.fromtimestamp(last_mtime).isoformat() + "Z" if last_mtime else "",
+                        "_mtime": last_mtime,
                     })
+        # Sort newest-first so the most recently active projects are up top
+        projects.sort(key=lambda p: p["_mtime"], reverse=True)
+        for p in projects:
+            del p["_mtime"]
         return projects
 
     def get_sessions(self, project_dir, base="wsl"):
