@@ -30,6 +30,10 @@ No external dependencies — uses only Python stdlib. `static/` must sit next to
 - `APIHandler(BaseHTTPRequestHandler)` — JSON API; serves `static/` files for non-`/api/` paths (`/` → `index.html`) via `_serve_static`, which rejects path traversal outside `STATIC_DIR`
 - SPA frontend with dark theme, sidebar, hash-based routing
 - Uses `sessions-index.json` when available for session metadata, falls back to JSONL scanning
+- Project paths are *not* derived by un-mangling the dir name (lossy — a dash in a folder name is indistinguishable from a separator). `_dir_to_path` reads the path the session recorded (`originalPath`/`projectPath` in the index, else `cwd` off a message), falling back to a filesystem-probing guess. Results are cached in `_path_cache`
+- `_path_to_title` turns that path into the sidebar name, prefixing the parent for generic segments (`staging`, `frontend`, …)
+- Session titles come from the `{"type": "ai-title"}` lines Claude writes into the JSONL (last one wins); `summary`/first prompt are fallbacks
+- Thinking blocks with empty text (encrypted/interleaved thinking, ~3/4 of them) are dropped server-side so the UI never offers an empty expander
 - Turn reconstruction: groups messages into user turns + assistant responses, pairs tool_use/tool_result by ID
 - API endpoints: `/api/projects`, `/api/projects/<dir>/sessions`, `/api/session/<dir>/<id>`, `/api/search`, `/api/oldest`
 - Session export: client-side text file generation via browser download (Export button in conversation view)

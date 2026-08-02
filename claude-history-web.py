@@ -15,7 +15,7 @@ import re
 import sys
 import threading
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
@@ -54,9 +54,21 @@ class ClaudeHistoryWeb:
         win_dir = os.environ.get("CLAUDE_WIN_PROJECTS_DIR", "")
         if win_dir:
             self.BASES["win"] = Path(win_dir)
+        # (base, dirname) -> resolved project path; resolution touches disk, so cache it.
+        self._path_cache = {}
 
     # Message types to skip entirely
     SKIP_TYPES = {"queue-operation", "summary", "progress", "file-history-snapshot"}
+
+    # Directory names too generic to identify a project on their own — for these we
+    # prefix the parent directory so nested projects stay distinguishable.
+    GENERIC_SEGMENTS = {
+        "api", "app", "apps", "backend", "build", "client", "config", "core",
+        "current", "dev", "development", "dist", "docs", "environment",
+        "environments", "frontend", "html", "infra", "infrastructure", "lib",
+        "main", "packages", "prod", "production", "public", "scripts", "server",
+        "src", "staging", "test", "tests", "tmp", "ui", "web", "www",
+    }
 
     def get_all_projects(self):
         """Return list of projects across both bases."""
@@ -68,7 +80,7 @@ class ClaudeHistoryWeb:
                 if item.is_dir() and not item.name.startswith("."):
                     jsonls = list(item.glob("*.jsonl"))
                     session_count = len(jsonls)
-                    project_path = self._dir_to_path(item.name)
+                    project_path = self._dir_to_path(item.name, base_name)
                     # Read sessions-index if available
                     index_file = item / "sessions-index.json"
                     has_index = index_file.exists()
@@ -77,10 +89,11 @@ class ClaudeHistoryWeb:
                     projects.append({
                         "dir": item.name,
                         "path": project_path,
+                        "title": self._path_to_title(project_path),
                         "base": base_name,
                         "sessionCount": session_count,
                         "hasIndex": has_index,
-                        "modified": datetime.fromtimestamp(last_mtime).isoformat() + "Z" if last_mtime else "",
+                        "modified": self._iso(last_mtime),
                         "_mtime": last_mtime,
                     })
         # Sort newest-first so the most recently active projects are up top
@@ -107,8 +120,10 @@ class ClaudeHistoryWeb:
                     idx = json.load(f)
                 entries = idx.get("entries", [])
                 for entry in entries:
+                    sid = entry.get("sessionId", "")
                     sessions.append({
-                        "id": entry.get("sessionId", ""),
+                        "id": sid,
+                        "aiTitle": self._get_ai_title(pdir / f"{sid}.jsonl"),
                         "summary": entry.get("summary", ""),
                         "firstPrompt": entry.get("firstPrompt", ""),
                         "messageCount": entry.get("messageCount", 0),
@@ -143,14 +158,14 @@ class ClaudeHistoryWeb:
                             break
             except Exception:
                 pass
-            mtime = jsonl.stat().st_mtime
             sessions.append({
                 "id": sid,
+                "aiTitle": self._get_ai_title(jsonl),
                 "summary": "",
                 "firstPrompt": first_prompt,
                 "messageCount": 0,
                 "created": created,
-                "modified": datetime.fromtimestamp(mtime).isoformat() + "Z",
+                "modified": self._iso(jsonl.stat().st_mtime),
                 "gitBranch": "",
                 "projectPath": "",
             })
@@ -211,9 +226,11 @@ class ClaudeHistoryWeb:
                                     if end < len(text):
                                         snippet = snippet + "..."
 
+                                    ppath = self._dir_to_path(pdir.name, base_name)
                                     results.append({
                                         "project": pdir.name,
-                                        "projectPath": self._dir_to_path(pdir.name),
+                                        "projectPath": ppath,
+                                        "projectTitle": self._path_to_title(ppath),
                                         "sessionId": jsonl.stem,
                                         "base": base_name,
                                         "lineNo": line_no,
@@ -257,7 +274,7 @@ class ClaudeHistoryWeb:
                             first_prompt = self._get_first_prompt(jsonl)
                             oldest_info = {
                                 "project": pdir.name,
-                                "projectPath": self._dir_to_path(pdir.name),
+                                "projectPath": self._dir_to_path(pdir.name, base_name),
                                 "sessionId": jsonl.stem,
                                 "base": base_name,
                                 "timestamp": ts,
@@ -270,15 +287,129 @@ class ClaudeHistoryWeb:
 
     # --- helpers ---
 
-    def _dir_to_path(self, dirname):
-        """Convert project dir name back to a readable path."""
-        # e.g. -home-user-dev-poker -> /home/user/dev/poker
+    def _iso(self, mtime):
+        """Format an epoch mtime as a UTC ISO timestamp."""
+        if not mtime:
+            return ""
+        return datetime.fromtimestamp(mtime, timezone.utc).isoformat()
+
+    def _dir_to_path(self, dirname, base="wsl"):
+        """Resolve a project dir name back to the real filesystem path.
+
+        Dir names are paths with every `/` replaced by `-`, which is lossy: a
+        directory whose own name contains a dash (tc-auto-post-update) is
+        indistinguishable from nested directories. So rather than guessing, read
+        the path the session itself recorded, and only fall back to guessing.
+        """
+        key = (base, dirname)
+        if key in self._path_cache:
+            return self._path_cache[key]
+
+        base_path = self.BASES.get(base)
+        pdir = base_path / dirname if base_path else None
+        path = None
+        if pdir and pdir.is_dir():
+            path = self._recorded_path(pdir)
+        if not path:
+            path = self._guess_path(dirname)
+
+        self._path_cache[key] = path
+        return path
+
+    def _recorded_path(self, pdir):
+        """Read the project path recorded inside the session data, if present."""
+        index_file = pdir / "sessions-index.json"
+        if index_file.exists():
+            try:
+                with open(index_file, "r", encoding="utf-8") as f:
+                    idx = json.load(f)
+                recorded = idx.get("originalPath")
+                if not recorded:
+                    for entry in idx.get("entries", []):
+                        recorded = entry.get("projectPath")
+                        if recorded:
+                            break
+                if recorded:
+                    return recorded
+            except Exception:
+                pass
+
+        # Otherwise take `cwd` off the first message that carries one. Messages
+        # are small at the head of the file, so this reads only a few lines.
+        for jsonl in sorted(pdir.glob("*.jsonl"), key=lambda j: -j.stat().st_mtime):
+            try:
+                with open(jsonl, "r", encoding="utf-8") as f:
+                    for _ in range(50):
+                        line = f.readline()
+                        if not line:
+                            break
+                        msg = self._parse_line(line)
+                        if msg and msg.get("cwd"):
+                            return msg["cwd"]
+            except Exception:
+                continue
+        return None
+
+    def _guess_path(self, dirname):
+        """Best-effort path reconstruction when nothing recorded one.
+
+        Walks the real filesystem, preferring the longest dash-joined segment
+        that actually exists, so `-home-user-dev-my-app` resolves to
+        `/home/user/dev/my-app` when that directory is present.
+        """
         # Windows: C--Users-user-projects-myapp -> C:\Users\user\projects\myapp
-        if dirname.startswith("C-"):
-            # Windows: first - after C is the : separator, second - is the root \
-            rest = dirname[2:]  # strip "C-"
-            return "C:\\" + rest.lstrip("-").replace("-", "\\")
-        return "/" + dirname.lstrip("-").replace("-", "/")
+        if re.match(r"^[A-Za-z]--", dirname):
+            drive, rest = dirname[0], dirname[3:]
+            return f"{drive}:\\" + rest.replace("-", "\\")
+
+        tokens = [t for t in dirname.lstrip("-").split("-") if t]
+        segments = []
+        i = 0
+        while i < len(tokens):
+            probe = Path("/", *segments)
+            # Longest match first, so multi-word directory names win over nesting.
+            for j in range(len(tokens), i, -1):
+                candidate = "-".join(tokens[i:j])
+                if j == i + 1 or (probe / candidate).is_dir():
+                    segments.append(candidate)
+                    i = j
+                    break
+        return "/" + "/".join(segments)
+
+    def _path_to_title(self, path):
+        """Human-readable project name from a path (/home/me/tc-auto -> Tc Auto)."""
+        parts = [p for p in re.split(r"[/\\]", path or "") if p and not p.endswith(":")]
+        if not parts:
+            return path or "(unknown)"
+        title = self._prettify(parts[-1])
+        # A trailing "staging" or "frontend" says nothing on its own — add its parent.
+        if len(parts) > 1 and parts[-1].lower() in self.GENERIC_SEGMENTS:
+            title = self._prettify(parts[-2]) + " / " + title
+        return title
+
+    def _prettify(self, segment):
+        words = [w for w in re.split(r"[-_.\s]+", segment) if w]
+        return " ".join(w if w[:1].isupper() else w.capitalize() for w in words) or segment
+
+    def _get_ai_title(self, jsonl_path):
+        """Return the Claude-generated session title, if the session has one.
+
+        Sessions record `{"type": "ai-title", "aiTitle": ...}` lines, refining the
+        title as the conversation grows — the last one wins. Only lines containing
+        the marker are parsed, so this stays cheap on multi-megabyte transcripts.
+        """
+        title = ""
+        try:
+            with open(jsonl_path, "rb") as f:
+                for line in f:
+                    if b'"ai-title"' not in line:
+                        continue
+                    msg = self._parse_line(line.decode("utf-8", "replace"))
+                    if msg and msg.get("type") == "ai-title" and msg.get("aiTitle"):
+                        title = msg["aiTitle"]
+        except Exception:
+            pass
+        return title
 
     def _parse_line(self, line):
         try:
@@ -393,10 +524,15 @@ class ClaudeHistoryWeb:
                                 "text": block.get("text", ""),
                             })
                         elif btype == "thinking":
-                            current_turn["assistantBlocks"].append({
-                                "type": "thinking",
-                                "thinking": block.get("thinking", ""),
-                            })
+                            # Encrypted/interleaved thinking is stored with a
+                            # signature but no text — there is nothing to show,
+                            # so don't emit an expandable block for it.
+                            thinking = block.get("thinking", "")
+                            if thinking.strip():
+                                current_turn["assistantBlocks"].append({
+                                    "type": "thinking",
+                                    "thinking": thinking,
+                                })
                         elif btype == "tool_use":
                             # Start a tool interaction, result will be attached later
                             current_turn["toolInteractions"].append({

@@ -3,6 +3,8 @@ let allProjects = [];
 let currentView = "home"; // home | sessions | conversation | search
 let currentTurns = null;   // turns data for current conversation (for export)
 let currentSessionMeta = null; // {dir, sessionId, base} for export filename
+let lastSearchQuery = "";  // most recent search, for the "back to search results" link
+let fromSearch = "";       // set when a conversation was opened from search results
 
 // ---- API helpers ----
 async function api(path) {
@@ -46,20 +48,65 @@ function renderMarkdown(text) {
   // Links
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
 
+  // Tables (before lists, so |---|---| separators aren't read as list items)
+  html = renderTables(html);
+
   // Unordered lists
-  html = html.replace(/^(\s*)[-*] (.+)$/gm, function(_, indent, item) {
+  html = html.replace(/^([ \t]*)[-*] (.+)$/gm, function(_, indent, item) {
     return '<li style="margin-left:' + (indent.length * 10) + 'px">' + item + '</li>';
   });
   // Wrap consecutive <li> in <ul>
   html = html.replace(/((?:<li[^>]*>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
 
-  // Paragraphs: wrap remaining text blocks
-  html = html.replace(/^(?!<[hupbloat]|<\/[hupbloat]|<hr|<code|<pre|<ul|<li|<blockquote)(.+)$/gm, '<p>$1</p>');
+  // Paragraphs: wrap remaining text blocks (any line we already turned into markup
+  // starts with a tag, so skip those)
+  html = html.replace(/^(?![ \t]*<)(.+)$/gm, '<p>$1</p>');
 
   // Clean up extra newlines
   html = html.replace(/\n{2,}/g, '\n');
 
   return html;
+}
+
+// Convert GitHub-style pipe tables to <table>. Tolerates a blank line between
+// rows, which is how tables often survive a copy/paste round-trip.
+function renderTables(src) {
+  const lines = src.split("\n");
+  const isRow = l => l != null && /^\s*\|.*\|\s*$/.test(l);
+  const isDivider = l => l != null && /^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/.test(l);
+  const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+  // Index of the next row, allowing at most one blank line in between
+  const nextRow = i => (lines[i] !== undefined && !lines[i].trim()) ? i + 1 : i;
+
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const divIdx = nextRow(i + 1);
+    if (isRow(lines[i]) && isDivider(lines[divIdx])) {
+      const aligns = cells(lines[divIdx]).map(c =>
+        c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "");
+      const style = k => aligns[k] ? ` style="text-align:${aligns[k]}"` : "";
+      const head = cells(lines[i]);
+
+      let table = "<table><thead><tr>" +
+        head.map((c, k) => `<th${style(k)}>${c}</th>`).join("") + "</tr></thead><tbody>";
+      let j = nextRow(divIdx + 1);
+      while (isRow(lines[j]) && !isDivider(lines[j])) {
+        const row = cells(lines[j]);
+        table += "<tr>" + head.map((_, k) => `<td${style(k)}>${row[k] || ""}</td>`).join("") + "</tr>";
+        j = nextRow(j + 1);
+      }
+      table += "</tbody></table>";
+
+      // Emitted as a single line so the paragraph pass leaves it alone.
+      out.push(table);
+      i = j;
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+  return out.join("\n");
 }
 
 // ---- Rendering ----
@@ -71,9 +118,12 @@ function renderProjectList(projects) {
     return;
   }
   el.innerHTML = projects.map(p => {
-    const shortPath = p.path.split("/").slice(-2).join("/");
     return `<div class="project-item" data-dir="${esc(p.dir)}" data-base="${esc(p.base)}">
-      <div class="project-path">${esc(shortPath)}<span class="base-badge ${esc(p.base)}">${p.base.toUpperCase()}</span></div>
+      <div class="project-row">
+        <span class="project-title">${esc(p.title)}</span>
+        <span class="base-badge ${esc(p.base)}">${p.base.toUpperCase()}</span>
+        <span class="project-active" title="${esc(formatDate(p.modified))}">${esc(relativeTime(p.modified))}</span>
+      </div>
       <div class="project-meta">${p.sessionCount} session${p.sessionCount !== 1 ? "s" : ""} &middot; ${esc(p.path)}</div>
     </div>`;
   }).join("");
@@ -89,9 +139,10 @@ function renderProjectList(projects) {
 
 async function showSessions(dir, base) {
   currentView = "sessions";
+  fromSearch = "";
   const mc = document.getElementById("main-content");
   mc.innerHTML = '<div class="loading">Loading sessions</div>';
-  updateBreadcrumb([{label: "Projects", hash: "#"}, {label: dirToShortPath(dir)}]);
+  updateBreadcrumb([{label: "Projects", hash: "#"}, {label: projectTitle(dir, base)}]);
   highlightProject(dir, base);
 
   const sessions = await api(`/api/projects/${encodeURIComponent(dir)}/sessions?base=${base}`);
@@ -101,7 +152,8 @@ async function showSessions(dir, base) {
   }
 
   mc.innerHTML = sessions.map(s => {
-    const title = s.summary || truncate(s.firstPrompt, 80) || s.id;
+    // Claude names its own sessions now — prefer that over the opening prompt.
+    const title = s.aiTitle || s.summary || truncate(s.firstPrompt, 80) || s.id;
     const lastActive = s.modified || s.created;
     const date = formatDate(lastActive);
     const rel = relativeTime(lastActive);
@@ -129,10 +181,9 @@ async function showConversation(dir, sessionId, base) {
   currentView = "conversation";
   const mc = document.getElementById("main-content");
   mc.innerHTML = '<div class="loading">Loading conversation</div>';
-  const shortPath = dirToShortPath(dir);
   updateBreadcrumb([
     {label: "Projects", hash: "#"},
-    {label: shortPath, hash: `#project/${base}/${dir}`},
+    {label: projectTitle(dir, base), hash: `#project/${base}/${dir}`},
     {label: sessionId.slice(0, 8) + "..."}
   ]);
   highlightProject(dir, base);
@@ -142,12 +193,17 @@ async function showConversation(dir, sessionId, base) {
   currentSessionMeta = {dir, sessionId, base};
   document.getElementById("export-btn").style.display = "inline-block";
 
+  // When we arrived from a search, offer a way straight back to those results.
+  const backLink = fromSearch
+    ? `<a class="back-link" href="#search/${encodeURIComponent(fromSearch)}">&larr; Back to search results for &ldquo;${esc(fromSearch)}&rdquo;</a>`
+    : "";
+
   if (!turns.length) {
-    mc.innerHTML = '<div class="empty-state"><h2>Empty session</h2><p>No conversation turns found.</p></div>';
+    mc.innerHTML = backLink + '<div class="empty-state"><h2>Empty session</h2><p>No conversation turns found.</p></div>';
     return;
   }
 
-  mc.innerHTML = turns.map((turn, idx) => renderTurn(turn, idx)).join("");
+  mc.innerHTML = backLink + turns.map((turn, idx) => renderTurn(turn, idx)).join("");
 
   // Attach toggle handlers
   mc.querySelectorAll(".tool-card-header").forEach(header => {
@@ -225,6 +281,8 @@ function renderToolCard(block, interaction) {
 
 async function showSearch(query) {
   currentView = "search";
+  lastSearchQuery = query;
+  fromSearch = "";
   const mc = document.getElementById("main-content");
   mc.innerHTML = '<div class="loading">Searching</div>';
   updateBreadcrumb([{label: "Projects", hash: "#"}, {label: `Search: "${query}"`}]);
@@ -240,7 +298,7 @@ async function showSearch(query) {
     results.map(r => {
       const snippet = esc(r.snippet).replace(re, '<mark>$1</mark>');
       return `<div class="search-result" data-dir="${esc(r.project)}" data-session="${esc(r.sessionId)}" data-base="${esc(r.base)}">
-        <span class="sr-project">${esc(r.projectPath)}</span>
+        <span class="sr-project" title="${esc(r.projectPath)}">${esc(r.projectTitle || r.projectPath)}</span>
         <span class="sr-time">${formatDate(r.timestamp)}</span>
         <span class="sr-type ${r.msgType}">${r.msgType}</span>
         <div class="sr-snippet">${snippet}</div>
@@ -249,6 +307,7 @@ async function showSearch(query) {
 
   mc.querySelectorAll(".search-result").forEach(item => {
     item.addEventListener("click", () => {
+      fromSearch = lastSearchQuery;
       location.hash = `#session/${item.dataset.base}/${item.dataset.dir}/${item.dataset.session}`;
     });
   });
@@ -289,27 +348,51 @@ function formatDate(ts) {
     return d.toLocaleString();
   } catch { return ts; }
 }
+// "an hour ago" / "yesterday 6:53pm" / "3 days ago" / "last week", and a plain
+// calendar date once something is more than 10 days old.
 function relativeTime(ts) {
   if (!ts) return "unknown";
   const d = new Date(ts);
   if (isNaN(d)) return ts;
-  const secs = Math.round((Date.now() - d.getTime()) / 1000);
+  const now = new Date();
+
+  const secs = Math.round((now.getTime() - d.getTime()) / 1000);
   if (secs < 60) return "just now";
-  const mins = Math.round(secs / 60);
-  if (mins < 60) return `${mins} min${mins !== 1 ? "s" : ""} ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours} hour${hours !== 1 ? "s" : ""} ago`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days} day${days !== 1 ? "s" : ""} ago`;
-  const months = Math.round(days / 30);
-  if (months < 12) return `${months} month${months !== 1 ? "s" : ""} ago`;
-  const years = Math.round(months / 12);
-  return `${years} year${years !== 1 ? "s" : ""} ago`;
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return mins === 1 ? "a minute ago" : `${mins} minutes ago`;
+
+  // Past the hour mark, count calendar days rather than 24-hour blocks so
+  // "yesterday" means yesterday.
+  const days = Math.round((startOfDay(now) - startOfDay(d)) / 86400000);
+  if (days <= 0) {
+    const hours = Math.floor(mins / 60);
+    return hours === 1 ? "an hour ago" : `${hours} hours ago`;
+  }
+  if (days === 1) return `yesterday ${clockTime(d)}`;
+  if (days <= 6) return `${days} days ago`;
+  if (days <= 10) return "last week";
+  return calendarDate(d, now);
 }
-function dirToShortPath(dir) {
-  const p = dir.replace(/^-/, "/").replace(/-/g, "/");
-  const parts = p.split("/").filter(Boolean);
-  return parts.slice(-2).join("/");
+function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+function clockTime(d) {
+  const h = d.getHours();
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${String(d.getMinutes()).padStart(2, "0")}${h < 12 ? "am" : "pm"}`;
+}
+function calendarDate(d, now) {
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const day = d.getDate();
+  const tens = day % 100;
+  const suffix = (tens >= 11 && tens <= 13) ? "th" : ({1: "st", 2: "nd", 3: "rd"}[day % 10] || "th");
+  const year = d.getFullYear() !== now.getFullYear() ? `, ${d.getFullYear()}` : "";
+  return `${months[d.getMonth()]} ${day}${suffix}${year}`;
+}
+// Display name for a project, from the server-resolved title where we have it.
+function projectTitle(dir, base) {
+  const p = allProjects.find(x => x.dir === dir && x.base === base);
+  if (p) return p.title;
+  const parts = dir.replace(/^-/, "").split("-").filter(Boolean);
+  return parts.slice(-2).join(" ");
 }
 
 // ---- Router ----
@@ -336,6 +419,7 @@ function route() {
     showSearch(q);
   } else {
     currentView = "home";
+    fromSearch = "";
     document.getElementById("main-content").innerHTML = `
       <div class="empty-state">
         <h2>Claude Code Archival Library</h2>
@@ -360,13 +444,12 @@ document.getElementById("search-input").addEventListener("keydown", e => {
 // ---- Export ----
 function exportSession() {
   if (!currentTurns || !currentSessionMeta) return;
-  const {dir, sessionId} = currentSessionMeta;
-  const shortPath = dirToShortPath(dir);
+  const {dir, sessionId, base} = currentSessionMeta;
   const lines = [];
   lines.push("Claude Code Conversation Export");
   lines.push("=".repeat(60));
   lines.push(`Session: ${sessionId}`);
-  lines.push(`Project: ${shortPath}`);
+  lines.push(`Project: ${projectTitle(dir, base)}`);
   lines.push(`Exported: ${new Date().toLocaleString()}`);
   lines.push("=".repeat(60));
   lines.push("");

@@ -51,9 +51,11 @@ code, pre { font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", monospa
 .project-item { padding: 11px 16px; border-bottom: 1px solid var(--border-soft); cursor: pointer; transition: background 0.15s; }
 .project-item:hover { background: var(--bg-hover); }
 .project-item.active { background: #1f6feb22; border-left: 3px solid var(--accent); }
-.project-item .project-path { font-size: 14px; color: var(--text-bright); font-weight: 500; word-break: break-all; }
-.project-item .project-meta { font-size: 12px; color: var(--text-muted); margin-top: 3px; }
-.base-badge { font-size: 10px; padding: 1px 5px; border-radius: 3px; font-weight: 600; margin-left: 4px; }
+.project-item .project-row { display: flex; align-items: baseline; gap: 6px; }
+.project-item .project-title { flex: 1 1 auto; min-width: 0; font-size: 14px; color: var(--text-bright); font-weight: 500; overflow-wrap: anywhere; }
+.project-item .project-active { flex: none; margin-left: auto; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.project-item .project-meta { font-size: 12px; color: var(--text-muted); margin-top: 3px; word-break: break-all; }
+.base-badge { flex: none; font-size: 10px; padding: 1px 5px; border-radius: 3px; font-weight: 600; }
 .base-badge.wsl { background: #1f6feb33; color: var(--accent); }
 .base-badge.win { background: #da363333; color: #ff7b72; }
 
@@ -75,6 +77,8 @@ code, pre { font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", monospa
 .session-last-active { color: var(--text-secondary); font-weight: 500; }
 
 /* ---- Conversation view ---- */
+.back-link { display: inline-block; margin-bottom: 16px; font-size: 13px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; }
+.back-link:hover { background: var(--bg-hover); text-decoration: none; }
 .turn { margin-bottom: 24px; }
 .turn-user { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 .turn-user .bubble { background: var(--accent-strong); color: #fff; border-radius: 12px 12px 2px 12px; padding: 10px 14px; max-width: 75%; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; }
@@ -129,9 +133,10 @@ code, pre { font-family: "Fira Code", "Cascadia Code", "JetBrains Mono", monospa
 .md blockquote { border-left: 3px solid var(--border); padding-left: 12px; color: var(--text-secondary); margin: 6px 0; }
 .md strong { color: var(--text-bright); }
 .md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
-.md table { border-collapse: collapse; margin: 8px 0; }
-.md th, .md td { border: 1px solid var(--border); padding: 6px 10px; font-size: 14px; }
-.md th { background: var(--bg-panel); }
+.md table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 10px 0; }
+.md th, .md td { border: 1px solid var(--border); padding: 6px 10px; font-size: 14px; text-align: left; vertical-align: top; }
+.md th { background: var(--bg-elevated); color: var(--text-bright); font-weight: 600; white-space: nowrap; }
+.md tbody tr:nth-child(even) { background: #ffffff08; }
 
 /* ---- Loading & empty states ---- */
 .loading { text-align: center; padding: 40px; color: var(--text-muted); }
