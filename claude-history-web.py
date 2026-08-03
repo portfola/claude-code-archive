@@ -60,6 +60,11 @@ class ClaudeHistoryWeb:
     # Message types to skip entirely
     SKIP_TYPES = {"queue-operation", "summary", "progress", "file-history-snapshot"}
 
+    # Context window sizes. Sessions don't record which window they ran under, so
+    # assume the standard one and upgrade if a session clearly exceeded it.
+    DEFAULT_CONTEXT_WINDOW = 200_000
+    LARGE_CONTEXT_WINDOW = 1_000_000
+
     # Directory names too generic to identify a project on their own — for these we
     # prefix the parent directory so nested projects stay distinguishable.
     GENERIC_SEGMENTS = {
@@ -175,13 +180,14 @@ class ClaudeHistoryWeb:
         return sessions
 
     def get_session_turns(self, project_dir, session_id, base="wsl"):
-        """Parse a session JSONL into structured conversation turns."""
+        """Parse a session JSONL into structured conversation turns plus context usage."""
+        empty = {"turns": [], "context": None}
         base_path = self.BASES.get(base)
         if not base_path:
-            return []
+            return empty
         jsonl_path = base_path / project_dir / f"{session_id}.jsonl"
         if not jsonl_path.exists():
-            return []
+            return empty
 
         messages = []
         try:
@@ -191,9 +197,12 @@ class ClaudeHistoryWeb:
                     if msg and msg.get("type") not in self.SKIP_TYPES:
                         messages.append(msg)
         except Exception:
-            return []
+            return empty
 
-        return self._group_into_turns(messages)
+        return {
+            "turns": self._group_into_turns(messages),
+            "context": self._context_usage(messages),
+        }
 
     def search(self, query, limit=50):
         """Full-text search across all sessions in all bases."""
@@ -286,6 +295,39 @@ class ClaudeHistoryWeb:
         return oldest_info
 
     # --- helpers ---
+
+    def _context_usage(self, messages):
+        """How much of the context window the session was using when it ended.
+
+        Every assistant message reports the tokens that were in front of the model
+        for that request, so the last main-chain message's totals *are* the session's
+        final context size — a compaction shows up as a drop, as it should. Sidechain
+        (sub-agent) messages have their own separate window, so they're excluded.
+        """
+        used = peak = 0
+        model = ""
+        for msg in messages:
+            if msg.get("type") != "assistant" or msg.get("isSidechain"):
+                continue
+            message = msg.get("message") or {}
+            usage = message.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            total = sum(int(usage.get(k) or 0) for k in (
+                "input_tokens", "cache_creation_input_tokens",
+                "cache_read_input_tokens", "output_tokens",
+            ))
+            if not total:
+                continue
+            used = total
+            peak = max(peak, total)
+            model = message.get("model") or model
+
+        if not used:
+            return None
+        window = (self.LARGE_CONTEXT_WINDOW if peak > self.DEFAULT_CONTEXT_WINDOW
+                  else self.DEFAULT_CONTEXT_WINDOW)
+        return {"used": used, "peak": peak, "window": window, "model": model}
 
     def _iso(self, mtime):
         """Format an epoch mtime as a UTC ISO timestamp."""
@@ -660,6 +702,9 @@ class APIHandler(BaseHTTPRequestHandler):
         body = target.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        # Assets are read from disk per request; without this the browser keeps
+        # serving a stale app.js/app.css after the files change.
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

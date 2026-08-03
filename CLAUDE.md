@@ -35,7 +35,8 @@ No external dependencies — uses only Python stdlib. `static/` must sit next to
 - Session titles come from the `{"type": "ai-title"}` lines Claude writes into the JSONL (last one wins); `summary`/first prompt are fallbacks
 - Thinking blocks with empty text (encrypted/interleaved thinking, ~3/4 of them) are dropped server-side so the UI never offers an empty expander
 - Turn reconstruction: groups messages into user turns + assistant responses, pairs tool_use/tool_result by ID
-- API endpoints: `/api/projects`, `/api/projects/<dir>/sessions`, `/api/session/<dir>/<id>`, `/api/search`, `/api/oldest`
+- Context usage (`_context_usage`) comes from the `usage` totals on the *last main-chain* assistant message — that request's token counts are the session's final context size, so a compaction shows up as a drop. Sidechain (sub-agent) messages have their own window and are excluded. Sessions with no assistant turns report `null`
+- API endpoints: `/api/projects`, `/api/projects/<dir>/sessions`, `/api/session/<dir>/<id>` (returns `{turns, context}`), `/api/search`, `/api/oldest`
 - Session export: client-side text file generation via browser download (Export button in conversation view)
 - Session data lives in `~/.claude/projects/<project-dir>/*.jsonl` where project dir names are filesystem paths with `/` replaced by `-`
 - Messages are JSONL with `type` field (`user`, `assistant`, `queue-operation`, etc.), `timestamp`, and nested `content` structures
@@ -46,3 +47,5 @@ No external dependencies — uses only Python stdlib. `static/` must sit next to
 - Results sorted newest-first, default search limit of 50
 - Tool use shown as collapsible cards with input/output
 - Thinking blocks collapsed by default
+- Conversation view header carries `‹ n / total ›` arrows that step through the project's other sessions. The list is newest-first, so `‹` is the newer neighbour and `›` the older; end-of-list arrows are disabled, and the whole control hides for single-session projects. Session lists are memoised in `sessionCache` so the list view and the arrows share one fetch
+- Conversation breadcrumb shows the truncated session id (hover for the full one), a **resume** button that copies `claude --resume <id>` to the clipboard, and a pie icon whose shaded slice is the context consumed by the end of the session (blue &lt;60%, amber &lt;85%, red above; hover for exact tokens, peak, and model)

@@ -19,7 +19,15 @@
     <div id="project-list"></div>
   </div>
   <div id="main">
-    <div id="main-header"><div class="breadcrumb" id="breadcrumb"></div><button id="export-btn" style="display:none">Export</button></div>
+    <div id="main-header">
+      <div class="breadcrumb" id="breadcrumb"></div>
+      <div id="session-nav" style="display:none">
+        <button id="prev-session" class="nav-btn" type="button">&#8249;</button>
+        <span id="session-position"></span>
+        <button id="next-session" class="nav-btn" type="button">&#8250;</button>
+      </div>
+      <button id="export-btn" style="display:none">Export</button>
+    </div>
     <div id="main-content">
       <div class="empty-state">
         <h2>Claude Code Archival Library</h2>

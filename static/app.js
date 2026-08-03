@@ -5,6 +5,7 @@ let currentTurns = null;   // turns data for current conversation (for export)
 let currentSessionMeta = null; // {dir, sessionId, base} for export filename
 let lastSearchQuery = "";  // most recent search, for the "back to search results" link
 let fromSearch = "";       // set when a conversation was opened from search results
+const sessionCache = {};   // "base/dir" -> session list, shared by the list view and prev/next nav
 
 // ---- API helpers ----
 async function api(path) {
@@ -137,6 +138,16 @@ function renderProjectList(projects) {
   });
 }
 
+// Session lists are fetched by the list view and again by the conversation view's
+// prev/next arrows, so keep one copy per project.
+async function getSessions(dir, base) {
+  const key = `${base}/${dir}`;
+  if (!sessionCache[key]) {
+    sessionCache[key] = await api(`/api/projects/${encodeURIComponent(dir)}/sessions?base=${base}`);
+  }
+  return sessionCache[key];
+}
+
 async function showSessions(dir, base) {
   currentView = "sessions";
   fromSearch = "";
@@ -145,15 +156,14 @@ async function showSessions(dir, base) {
   updateBreadcrumb([{label: "Projects", hash: "#"}, {label: projectTitle(dir, base)}]);
   highlightProject(dir, base);
 
-  const sessions = await api(`/api/projects/${encodeURIComponent(dir)}/sessions?base=${base}`);
+  const sessions = await getSessions(dir, base);
   if (!sessions.length) {
     mc.innerHTML = '<div class="empty-state"><h2>No sessions</h2><p>This project has no conversation history.</p></div>';
     return;
   }
 
   mc.innerHTML = sessions.map(s => {
-    // Claude names its own sessions now — prefer that over the opening prompt.
-    const title = s.aiTitle || s.summary || truncate(s.firstPrompt, 80) || s.id;
+    const title = truncate(sessionLabel(s), 80);
     const lastActive = s.modified || s.created;
     const date = formatDate(lastActive);
     const rel = relativeTime(lastActive);
@@ -184,14 +194,18 @@ async function showConversation(dir, sessionId, base) {
   updateBreadcrumb([
     {label: "Projects", hash: "#"},
     {label: projectTitle(dir, base), hash: `#project/${base}/${dir}`},
-    {label: sessionId.slice(0, 8) + "..."}
-  ]);
+    {label: sessionId.slice(0, 8) + "…", title: sessionId}
+  ], resumeButton(sessionId) + '<span id="context-meter"></span>');
+  document.getElementById("resume-btn").addEventListener("click", () => copyResumeCommand(sessionId));
   highlightProject(dir, base);
 
-  const turns = await api(`/api/session/${encodeURIComponent(dir)}/${encodeURIComponent(sessionId)}?base=${base}`);
+  const session = await api(`/api/session/${encodeURIComponent(dir)}/${encodeURIComponent(sessionId)}?base=${base}`);
+  const turns = session.turns || [];
   currentTurns = turns;
   currentSessionMeta = {dir, sessionId, base};
   document.getElementById("export-btn").style.display = "inline-block";
+  renderContextMeter(session.context);
+  renderSessionNav(dir, sessionId, base);
 
   // When we arrived from a search, offer a way straight back to those results.
   const backLink = fromSearch
@@ -221,6 +235,46 @@ async function showConversation(dir, sessionId, base) {
       block.classList.toggle("collapsed");
     });
   });
+}
+
+// ---- Session prev/next navigation ----
+// The session list is newest-first, so the entry above the current one (index - 1)
+// is the newer neighbour and the one below (index + 1) is the older.
+async function renderSessionNav(dir, sessionId, base) {
+  const nav = document.getElementById("session-nav");
+  const sessions = await getSessions(dir, base);
+  // Bail if the user navigated elsewhere while the list was loading.
+  if (!currentSessionMeta || currentSessionMeta.sessionId !== sessionId) return;
+
+  const idx = sessions.findIndex(s => s.id === sessionId);
+  if (idx === -1 || sessions.length < 2) {
+    nav.style.display = "none";
+    document.getElementById("session-position").textContent = "";
+    return;
+  }
+  nav.style.display = "flex";
+  document.getElementById("session-position").textContent = `${idx + 1} / ${sessions.length}`;
+
+  const wire = (id, target, direction) => {
+    const btn = document.getElementById(id);
+    btn.disabled = !target;
+    btn.title = target
+      // Untitled sessions fall back to the raw first prompt, which can be long and
+      // multi-line — flatten it so the tooltip stays one readable line.
+      ? `${direction} session: ${truncate(sessionLabel(target).replace(/\s+/g, " ").trim(), 70)}`
+      : `No ${direction.toLowerCase()} session in this project`;
+    btn.onclick = target
+      ? () => { location.hash = `#session/${base}/${dir}/${target.id}`; }
+      : null;
+  };
+  wire("prev-session", sessions[idx - 1], "Newer");
+  wire("next-session", sessions[idx + 1], "Older");
+}
+
+// Claude names its own sessions now — prefer that over the opening prompt.
+// Returned untruncated; callers clip it to fit wherever they're showing it.
+function sessionLabel(s) {
+  return s.aiTitle || s.summary || s.firstPrompt || s.id;
 }
 
 function renderTurn(turn, idx) {
@@ -314,14 +368,94 @@ async function showSearch(query) {
 }
 
 // ---- Breadcrumb ----
-function updateBreadcrumb(parts) {
+// `extraHtml` is appended after the trail — used by the conversation view for the
+// resume-command button and the context meter.
+function updateBreadcrumb(parts, extraHtml) {
   const bc = document.getElementById("breadcrumb");
   bc.innerHTML = parts.map((p, i) => {
+    const title = p.title ? ` title="${esc(p.title)}"` : "";
     if (p.hash && i < parts.length - 1) {
-      return `<span onclick="location.hash='${p.hash}'">${esc(p.label)}</span>`;
+      return `<span class="crumb-link"${title} onclick="location.hash='${p.hash}'">${esc(p.label)}</span>`;
     }
-    return esc(p.label);
-  }).join(" / ");
+    return `<span class="crumb"${title}>${esc(p.label)}</span>`;
+  }).join(" / ") + (extraHtml || "");
+}
+
+// ---- Resume command ----
+function resumeCommand(sessionId) { return `claude --resume ${sessionId}`; }
+
+function resumeButton(sessionId) {
+  return `<button id="resume-btn" class="crumb-btn" title="Copy &ldquo;${esc(resumeCommand(sessionId))}&rdquo; to the clipboard">` +
+    `<span class="crumb-btn-icon">&#10697;</span><span class="crumb-btn-label">resume</span></button>`;
+}
+
+async function copyResumeCommand(sessionId) {
+  const ok = await copyText(resumeCommand(sessionId));
+  const btn = document.getElementById("resume-btn");
+  if (!btn) return;
+  btn.querySelector(".crumb-btn-label").textContent = ok ? "copied" : "copy failed";
+  btn.classList.add(ok ? "copied" : "failed");
+  clearTimeout(btn._resetTimer);
+  btn._resetTimer = setTimeout(() => {
+    btn.querySelector(".crumb-btn-label").textContent = "resume";
+    btn.classList.remove("copied", "failed");
+  }, 1600);
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall through to the legacy path */ }
+  }
+  // execCommand fallback, for when the app is reached over a non-secure origin
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch { return false; }
+}
+
+// ---- Context meter ----
+// Pie icon: shaded slice = context consumed by the end of the session, empty
+// remainder = what was still available.
+function renderContextMeter(ctx) {
+  const el = document.getElementById("context-meter");
+  if (!el || !ctx || !ctx.window) return;
+  const frac = Math.min(ctx.used / ctx.window, 1);
+  const pct = Math.round(frac * 100);
+  const level = pct >= 85 ? "high" : pct >= 60 ? "mid" : "low";
+  // Only worth mentioning when the session shed real context (i.e. was compacted),
+  // not for the few-token wobble between consecutive requests.
+  const peak = ctx.peak > ctx.used * 1.05
+    ? `\nPeak during session: ${ctx.peak.toLocaleString()} (${Math.round(ctx.peak / ctx.window * 100)}%)` : "";
+  el.className = "context-meter " + level;
+  el.title = `Context at end of session: ${ctx.used.toLocaleString()} of ` +
+    `${ctx.window.toLocaleString()} tokens (${pct}%)${peak}` +
+    (ctx.model ? `\nModel: ${ctx.model}` : "");
+  el.innerHTML = piePath(frac) + `<span class="context-pct">${pct}%</span>`;
+}
+
+function piePath(frac) {
+  const size = 15, c = size / 2, r = c - 0.75;
+  let wedge = "";
+  if (frac >= 0.999) {
+    wedge = `<circle cx="${c}" cy="${c}" r="${r}" fill="currentColor"/>`;
+  } else if (frac > 0) {
+    // Sweep clockwise from 12 o'clock.
+    const angle = frac * 2 * Math.PI - Math.PI / 2;
+    const x = (c + r * Math.cos(angle)).toFixed(2);
+    const y = (c + r * Math.sin(angle)).toFixed(2);
+    wedge = `<path d="M ${c} ${c} L ${c} ${c - r} A ${r} ${r} 0 ${frac > 0.5 ? 1 : 0} 1 ${x} ${y} Z" fill="currentColor"/>`;
+  }
+  return `<svg class="context-pie" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">` +
+    `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="currentColor" stroke-width="1.25" opacity="0.5"/>${wedge}</svg>`;
 }
 
 // ---- Sidebar highlight ----
@@ -399,8 +533,9 @@ function projectTitle(dir, base) {
 function route() {
   const hash = location.hash.slice(1) || "";
   const parts = hash.split("/");
-  // Hide export button by default; showConversation will reveal it
+  // Hide the conversation-only header controls; showConversation reveals them
   document.getElementById("export-btn").style.display = "none";
+  document.getElementById("session-nav").style.display = "none";
   currentTurns = null;
   currentSessionMeta = null;
 
